@@ -15,6 +15,7 @@ namespace GitTfs.Core
         private IDictionary<string, IGitTfsRemote> _cachedRemotes;
         private readonly Repository _repository;
         private readonly RemoteConfigConverter _remoteConfigReader;
+        private readonly ChangesetCommitCache _changesetCommitCache;
 
         public GitRepository(string gitDir, IContainer container, Globals globals, RemoteConfigConverter remoteConfigReader)
             : base(container)
@@ -24,6 +25,7 @@ namespace GitTfs.Core
             GitDir = gitDir;
             _repository = new Repository(GitDir);
             _remoteConfigReader = remoteConfigReader;
+            _changesetCommitCache = new ChangesetCommitCache(_repository.Info.Path);
         }
 
         ~GitRepository()
@@ -43,6 +45,7 @@ namespace GitTfs.Core
                 parents,
                 false);
             changesetsCache[logEntry.ChangesetId] = commit.Sha;
+            _changesetCommitCache.StoreCommit(logEntry.ChangesetId, commit.Sha);
             return new GitCommit(commit);
         }
 
@@ -550,6 +553,24 @@ namespace GitTfs.Core
         {
             Trace.WriteLine("Looking for changeset " + changesetId + " in git repository...");
 
+            var reachableFromRemoteBranches = new CommitFilter
+            {
+                IncludeReachableFrom = _repository.Branches.Where(p => p.IsRemote),
+                SortBy = CommitSortStrategies.Time
+            };
+
+            if (remoteRef != null)
+            {
+                var query = _repository.Branches.Where(p => p.IsRemote && p.CanonicalName.EndsWith(remoteRef)).ToList();
+                Trace.WriteLine("Looking for changeset " + changesetId + " in git repository: Adding remotes:");
+                foreach (var reachable in query)
+                {
+                    Trace.WriteLine(reachable.CanonicalName + "reachable from " + remoteRef);
+                }
+                reachableFromRemoteBranches.IncludeReachableFrom = query;
+            }
+
+            var scopeFingerprint = GetChangesetLookupScopeFingerprint(reachableFromRemoteBranches.IncludeReachableFrom);
             if (remoteRef == null)
             {
                 string sha;
@@ -565,22 +586,19 @@ namespace GitTfs.Core
                 }
             }
 
-            var reachableFromRemoteBranches = new CommitFilter
+            string cachedSha;
+            if (_changesetCommitCache.TryGetCommit(changesetId, remoteRef, scopeFingerprint, out cachedSha))
             {
-                IncludeReachableFrom = _repository.Branches.Where(p => p.IsRemote),
-                SortBy = CommitSortStrategies.Time
-            };
-
-            if (remoteRef != null)
-            {
-                var query = _repository.Branches.Where(p => p.IsRemote && p.CanonicalName.EndsWith(remoteRef));
-                Trace.WriteLine("Looking for changeset " + changesetId + " in git repository: Adding remotes:");
-                foreach (var reachable in query)
-                {
-                    Trace.WriteLine(reachable.CanonicalName + "reachable from " + remoteRef);
-                }
-                reachableFromRemoteBranches.IncludeReachableFrom = query;
+                Trace.WriteLine("Changeset " + changesetId + " found in persistent cache at " + cachedSha);
+                return _repository.Lookup<Commit>(cachedSha);
             }
+
+            if (_changesetCommitCache.IsKnownMissing(changesetId, remoteRef, scopeFingerprint))
+            {
+                Trace.WriteLine("Looking for changeset " + changesetId + " in git repository: persistent cache knows it is missing.");
+                return null;
+            }
+
             var commitsFromRemoteBranches = _repository.Commits.QueryBy(reachableFromRemoteBranches);
 
             Commit commit = null;
@@ -590,6 +608,7 @@ namespace GitTfs.Core
                 if (TryParseChangesetId(c.Message, out id))
                 {
                     changesetsCache[id] = c.Sha;
+                    _changesetCommitCache.StoreCommit(id, c.Sha, remoteRef, id == changesetId);
                     if (id == changesetId)
                     {
                         commit = c;
@@ -603,6 +622,7 @@ namespace GitTfs.Core
                         if (TryParseChangesetId(note.Message, out id))
                         {
                             changesetsCache[id] = c.Sha;
+                            _changesetCommitCache.StoreCommit(id, c.Sha, remoteRef, id == changesetId);
                             if (id == changesetId)
                             {
                                 commit = c;
@@ -614,8 +634,21 @@ namespace GitTfs.Core
             }
             if (remoteRef == null && commit == null)
                 cacheIsFull = true; // repository fully scanned
+            if (commit == null)
+                _changesetCommitCache.StoreMissing(changesetId, remoteRef, scopeFingerprint);
             Trace.WriteLine((commit == null) ? " => Commit " + changesetId + " not found!" : " => Commit " + changesetId + " found! hash: " + commit.Sha);
             return commit;
+        }
+
+        private static string GetChangesetLookupScopeFingerprint(object includeReachableFrom)
+        {
+            var branches = includeReachableFrom as IEnumerable<Branch>;
+            if (branches == null)
+                return string.Empty;
+
+            return string.Join("|", branches
+                .Select(branch => branch.CanonicalName + ":" + branch.Tip?.Sha)
+                .OrderBy(x => x));
         }
 
         public void CreateTag(string name, string sha, string comment, string Owner, string emailOwner, DateTime creationDate)
