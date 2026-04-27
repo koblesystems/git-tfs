@@ -47,7 +47,7 @@ namespace GitTfs.Core
                 string scannedFingerprint;
                 if (!_scannedScopes.TryGetValue(Scope(remoteRef), out scannedFingerprint) || scannedFingerprint != scopeFingerprint)
                     return false;
-                return _negativeLookups.ContainsKey(new ScopedChangesetKey(Scope(remoteRef), changesetId));
+                return true;
             }
         }
 

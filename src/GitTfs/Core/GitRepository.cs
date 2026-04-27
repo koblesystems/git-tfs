@@ -44,7 +44,6 @@ namespace GitTfs.Core
                 logEntry.Tree,
                 parents,
                 false);
-            changesetsCache[logEntry.ChangesetId] = commit.Sha;
             _changesetCommitCache.StoreCommit(logEntry.ChangesetId, commit.Sha);
             return new GitCommit(commit);
         }
@@ -522,9 +521,6 @@ namespace GitTfs.Core
             return reference != null;
         }
 
-        private readonly Dictionary<int, string> changesetsCache = new Dictionary<int, string>();
-        private bool cacheIsFull = false;
-
         public string FindCommitHashByChangesetId(int changesetId)
         {
             var commit = FindCommitByChangesetId(changesetId);
@@ -571,21 +567,6 @@ namespace GitTfs.Core
             }
 
             var scopeFingerprint = GetChangesetLookupScopeFingerprint(reachableFromRemoteBranches.IncludeReachableFrom);
-            if (remoteRef == null)
-            {
-                string sha;
-                if (changesetsCache.TryGetValue(changesetId, out sha))
-                {
-                    Trace.WriteLine("Changeset " + changesetId + " found at " + sha);
-                    return _repository.Lookup<Commit>(sha);
-                }
-                if (cacheIsFull)
-                {
-                    Trace.WriteLine("Looking for changeset " + changesetId + " in git repository: CacheIsFull, stopped looking.");
-                    return null;
-                }
-            }
-
             string cachedSha;
             if (_changesetCommitCache.TryGetCommit(changesetId, remoteRef, scopeFingerprint, out cachedSha))
             {
@@ -607,7 +588,6 @@ namespace GitTfs.Core
                 int id;
                 if (TryParseChangesetId(c.Message, out id))
                 {
-                    changesetsCache[id] = c.Sha;
                     _changesetCommitCache.StoreCommit(id, c.Sha, remoteRef, id == changesetId);
                     if (id == changesetId)
                     {
@@ -621,7 +601,6 @@ namespace GitTfs.Core
                     {
                         if (TryParseChangesetId(note.Message, out id))
                         {
-                            changesetsCache[id] = c.Sha;
                             _changesetCommitCache.StoreCommit(id, c.Sha, remoteRef, id == changesetId);
                             if (id == changesetId)
                             {
@@ -632,8 +611,6 @@ namespace GitTfs.Core
                     }
                 }
             }
-            if (remoteRef == null && commit == null)
-                cacheIsFull = true; // repository fully scanned
             if (commit == null)
                 _changesetCommitCache.StoreMissing(changesetId, remoteRef, scopeFingerprint);
             Trace.WriteLine((commit == null) ? " => Commit " + changesetId + " not found!" : " => Commit " + changesetId + " found! hash: " + commit.Sha);
