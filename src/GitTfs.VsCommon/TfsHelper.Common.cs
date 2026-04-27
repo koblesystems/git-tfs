@@ -26,6 +26,7 @@ namespace GitTfs.VsCommon
         private static bool _resolverInstalled;
         private AuthorsFile _authorsFile;
         private Uri _lastAuthenticatedUri;
+        private PersistentTfsMetadataCache _metadataCache;
 
         public TfsHelperBase(TfsApiBridge bridge, IContainer container)
         {
@@ -152,6 +153,32 @@ namespace GitTfs.VsCommon
 
         public int BatchCount => properties.BatchSize;
 
+        private PersistentTfsMetadataCache MetadataCache
+        {
+            get
+            {
+                if (_metadataCache != null)
+                    return _metadataCache;
+                try
+                {
+                    var globals = _container.GetInstance<Globals>();
+                    if (globals?.Repository?.GitDir == null)
+                        return null;
+                    return _metadataCache = new PersistentTfsMetadataCache(globals.Repository.GitDir);
+                }
+                catch
+                {
+                    return null;
+                }
+            }
+        }
+
+        private IVersionControlServer CachedVersionControlServer(IGitTfsRemote remote)
+        {
+            var wrapped = _bridge.Wrap<WrapperForVersionControlServer, VersionControlServer>(VersionControl);
+            return MetadataCache == null ? wrapped : new CachingVersionControlServer(wrapped, MetadataCache, remote);
+        }
+
         public IEnumerable<ITfsChangeset> GetChangesets(string path, int startVersion, IGitTfsRemote remote, int lastVersion = -1, bool byLots = false)
         {
             var start = startVersion;
@@ -159,12 +186,37 @@ namespace GitTfs.VsCommon
             var lastChangeset = lastVersion == -1 ? VersionSpec.Latest : new ChangesetVersionSpec(lastVersion);
             do
             {
+                var historyKey = PersistentTfsMetadataCache.HistoryKey(path, start, lastVersion, BatchCount, byLots);
+                int[] cachedChangesetIds;
+                if (MetadataCache != null && MetadataCache.TryGetHistory(historyKey, out cachedChangesetIds))
+                {
+                    var cachedChangesets = new List<ITfsChangeset>();
+                    foreach (var changesetId in cachedChangesetIds)
+                    {
+                        PersistentTfsMetadataCache.CachedChangesetData cachedChangeset;
+                        if (!MetadataCache.TryGetChangeset(changesetId, remote, CachedVersionControlServer(remote), out cachedChangeset))
+                        {
+                            cachedChangesets.Clear();
+                            break;
+                        }
+                        cachedChangesets.Add(new TfsChangeset(this, cachedChangeset.ToChangeset(), cachedChangeset.ToSummary(), _authorsFile));
+                    }
+                    if (cachedChangesets.Count == cachedChangesetIds.Length)
+                    {
+                        foreach (var cachedChangeset in cachedChangesets)
+                            yield return cachedChangeset;
+                        yield break;
+                    }
+                }
+
                 var startChangeset = new ChangesetVersionSpec(start);
                 changesets = Retry.Do(() => VersionControl.QueryHistory(path, lastChangeset, 0, RecursionType.Full,
                     null, startChangeset, lastChangeset, BatchCount, true, true, true, true)
                     .Cast<Changeset>().ToArray());
                 if (changesets.Length > 0)
                     start = changesets[changesets.Length - 1].ChangesetId + 1;
+                if (MetadataCache != null)
+                    MetadataCache.StoreHistory(historyKey, changesets.Select(changeset => changeset.ChangesetId));
 
                 // don't take the enumerator produced by a foreach statement or a yield statement, as there are references
                 // to the old (iterated) elements and thus the referenced changesets won't be disposed until all elements were iterated.
@@ -216,8 +268,14 @@ namespace GitTfs.VsCommon
         public IList<RootBranch> GetRootChangesetForBranch(string tfsPathBranchToCreate, int lastChangesetIdToCheck = -1, string tfsPathParentBranch = null)
         {
             Trace.WriteLine("Looking for root changeset tree on " + tfsPathBranchToCreate);
+            var cacheKey = PersistentTfsMetadataCache.RootBranchKey(tfsPathBranchToCreate, lastChangesetIdToCheck, tfsPathParentBranch);
+            IList<RootBranch> cachedRootBranches;
+            if (MetadataCache != null && MetadataCache.TryGetRootBranches(cacheKey, out cachedRootBranches))
+                return cachedRootBranches;
+
             var rootBranches = new List<RootBranch>();
             GetRootChangesetForBranch(rootBranches, tfsPathBranchToCreate, lastChangesetIdToCheck, tfsPathParentBranch);
+            MetadataCache?.StoreRootBranches(cacheKey, rootBranches);
             return rootBranches;
         }
 
@@ -523,7 +581,8 @@ namespace GitTfs.VsCommon
         protected ITfsChangeset BuildTfsChangeset(Changeset changeset, IGitTfsRemote remote)
         {
             var tfsChangesetInfo = new TfsChangesetInfo { ChangesetId = changeset.ChangesetId, Remote = remote };
-            ITfsChangeset tfsChangeset = new TfsChangeset(this, _bridge.Wrap<WrapperForChangeset, Changeset>(changeset), tfsChangesetInfo, _authorsFile);
+            var wrappedChangeset = _bridge.Wrap<WrapperForChangeset, Changeset>(changeset);
+            ITfsChangeset tfsChangeset = new TfsChangeset(this, wrappedChangeset, tfsChangesetInfo, _authorsFile);
 
             tfsChangeset.Summary.Workitems = changeset.AssociatedWorkItems.Select(wi => new TfsWorkitem
             {
@@ -538,6 +597,7 @@ namespace GitTfs.VsCommon
             });
             tfsChangeset.Summary.PolicyOverrideComment = changeset.PolicyOverride.Comment;
 
+            MetadataCache?.StoreChangeset(wrappedChangeset, tfsChangeset.Summary);
             return tfsChangeset;
         }
 
@@ -971,9 +1031,23 @@ namespace GitTfs.VsCommon
 
         public int GetLatestChangesetId(IGitTfsRemote remote) => GetLatestChangeset(remote, false).ChangesetId;
 
-        public IChangeset GetChangeset(int changesetId) => _bridge.Wrap<WrapperForChangeset, Changeset>(VersionControl.GetChangeset(changesetId));
+        public IChangeset GetChangeset(int changesetId)
+        {
+            PersistentTfsMetadataCache.CachedChangesetData cachedChangeset;
+            if (MetadataCache != null && MetadataCache.TryGetChangeset(changesetId, null, CachedVersionControlServer(null), out cachedChangeset))
+                return cachedChangeset.ToChangeset();
+            var changeset = _bridge.Wrap<WrapperForChangeset, Changeset>(VersionControl.GetChangeset(changesetId));
+            MetadataCache?.StoreChangeset(changeset);
+            return changeset;
+        }
 
-        public ITfsChangeset GetChangeset(int changesetId, IGitTfsRemote remote) => BuildTfsChangeset(VersionControl.GetChangeset(changesetId), remote);
+        public ITfsChangeset GetChangeset(int changesetId, IGitTfsRemote remote)
+        {
+            PersistentTfsMetadataCache.CachedChangesetData cachedChangeset;
+            if (MetadataCache != null && MetadataCache.TryGetChangeset(changesetId, remote, CachedVersionControlServer(remote), out cachedChangeset))
+                return new TfsChangeset(this, cachedChangeset.ToChangeset(), cachedChangeset.ToSummary(), _authorsFile);
+            return BuildTfsChangeset(VersionControl.GetChangeset(changesetId), remote);
+        }
 
         public IEnumerable<IWorkItemCheckinInfo> GetWorkItemInfos(IEnumerable<string> workItems, TfsWorkItemCheckinAction checkinAction) => GetWorkItemInfosHelper<IWorkItemCheckinInfo, WrapperForWorkItemCheckinInfo, WorkItemCheckinInfo>(
                     workItems, checkinAction, GetWorkItemInfo);
