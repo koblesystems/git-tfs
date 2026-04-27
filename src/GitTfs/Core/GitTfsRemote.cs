@@ -332,11 +332,11 @@ namespace GitTfs.Core
             // to track this state.
             bool firstOnBranch = true;
             bool fetchRetrievedChangesets;
+            var objects = BuildEntryDictionary();
             do
             {
                 var fetchedChangesets = FetchChangesets(true, lastChangesetIdToFetch);
 
-                var objects = BuildEntryDictionary();
                 fetchRetrievedChangesets = false;
                 foreach (var changeset in fetchedChangesets)
                 {
