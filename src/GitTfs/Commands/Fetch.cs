@@ -197,11 +197,11 @@ namespace GitTfs.Commands
                     _properties.InitialChangeset = InitialChangeset.Value;
                     _properties.PersistAllOverrides();
                     remote.QuickFetch(InitialChangeset.Value, IgnoreRestrictedChangesets);
-                    remote.Fetch(stopOnFailMergeCommit, upToChangeSet);
+                    FetchFollowingRenames(remote, stopOnFailMergeCommit);
                 }
                 else
                 {
-                    remote.Fetch(stopOnFailMergeCommit, upToChangeSet);
+                    FetchFollowingRenames(remote, stopOnFailMergeCommit);
                 }
             }
             finally
@@ -212,6 +212,15 @@ namespace GitTfs.Commands
                 if (remote.Repository.IsBare)
                     remote.Repository.UpdateRef(GitRepository.ShortToLocalName(bareBranch), remote.MaxCommitHash);
             }
+        }
+
+        private void FetchFollowingRenames(IGitTfsRemote remote, bool stopOnFailMergeCommit)
+        {
+            IFetchResult fetchResult = null;
+            do
+            {
+                fetchResult = remote.Fetch(stopOnFailMergeCommit, upToChangeSet, fetchResult);
+            } while (fetchResult != null && fetchResult.IsProcessingRenameChangeset);
         }
 
         private IEnumerable<IGitTfsRemote> GetRemotesToFetch(IList<string> args)
