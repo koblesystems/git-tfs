@@ -29,6 +29,7 @@ namespace GitTfs.Core
         TfsChangesetInfo GetTfsChangesetById(string remoteRef, int changesetId);
         TfsChangesetInfo GetTfsCommit(GitCommit commit);
         TfsChangesetInfo GetTfsCommit(string sha);
+        IEnumerable<TfsChangesetInfo> GetAllTfsCommits();
         TfsChangesetInfo GetCurrentTfsCommit();
         IDictionary<string, GitObject> CreateObjectsDictionary();
         IDictionary<string, GitObject> GetObjects(string commit);
@@ -38,6 +39,8 @@ namespace GitTfs.Core
         bool WorkingCopyHasUnstagedOrUncommitedChanges { get; }
         void CopyBlob(string sha, string outputFile);
         GitCommit GetCommit(string commitish);
+        IEnumerable<string> GetParentCommitHashes(string commitish);
+        bool HasParent(string commitish, string parentCommitish);
         MergeResult Merge(string commitish);
         string GetCurrentCommit();
         string GetCommitMessage(string head, string parentCommitish);
@@ -58,6 +61,7 @@ namespace GitTfs.Core
         void ResetRemote(IGitTfsRemote remoteToReset, string target);
         string GetCurrentBranch();
         void GarbageCollect(bool auto = false, string additionalMessage = null);
+        void CreateGraft(string commitish, IEnumerable<string> parentCommitishes, bool force);
         bool Checkout(string commitish);
         IEnumerable<GitCommit> FindParentCommits(string fromCommit, string toCommit);
         bool IsPathIgnored(string relativePath);

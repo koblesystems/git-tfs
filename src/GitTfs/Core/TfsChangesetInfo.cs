@@ -11,6 +11,8 @@
 
         public string PolicyOverrideComment { get; set; }
 
+        public string OmittedParentBranch { get; set; }
+
         public TfsChangesetInfo()
         {
             Workitems = Enumerable.Empty<ITfsWorkitem>();

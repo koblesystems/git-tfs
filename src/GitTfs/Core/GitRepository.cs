@@ -280,6 +280,19 @@ namespace GitTfs.Core
             return commit is null ? null : new GitCommit(commit);
         }
 
+        public bool HasParent(string commitish, string parentCommitish)
+        {
+            var commit = _repository.Lookup<Commit>(commitish);
+            var parent = _repository.Lookup<Commit>(parentCommitish);
+            return commit != null && parent != null && commit.Parents.Any(p => p.Sha == parent.Sha);
+        }
+
+        public IEnumerable<string> GetParentCommitHashes(string commitish)
+        {
+            var commit = _repository.Lookup<Commit>(commitish);
+            return commit == null ? Enumerable.Empty<string>() : commit.Parents.Select(p => p.Sha).ToList();
+        }
+
         public MergeResult Merge(string commitish)
         {
             var commit = _repository.Lookup<Commit>(commitish);
@@ -366,6 +379,27 @@ namespace GitTfs.Core
             return gitCommit is null ? null : GetTfsCommit(gitCommit);
         }
 
+        public IEnumerable<TfsChangesetInfo> GetAllTfsCommits()
+        {
+            var commits = _repository.Commits.QueryBy(new CommitFilter());
+            foreach (var commit in commits)
+            {
+                var changesetInfo = TryParseChangesetInfo(commit.Message, commit.Sha);
+
+                foreach (var note in commit.Notes)
+                {
+                    var omittedParentBranch = TryParseOmittedParentBranch(note.Message);
+                    var noteChangesetInfo = TryParseChangesetInfo(note.Message, commit.Sha);
+                    changesetInfo = noteChangesetInfo ?? changesetInfo;
+                    if (changesetInfo != null && omittedParentBranch != null)
+                        changesetInfo.OmittedParentBranch = omittedParentBranch;
+                }
+
+                if (changesetInfo != null)
+                    yield return changesetInfo;
+            }
+        }
+
         private TfsChangesetInfo TryParseChangesetInfo(string gitTfsMetaInfo, string commit)
         {
             var match = GitTfsConstants.TfsCommitInfoRegex.Match(gitTfsMetaInfo);
@@ -378,6 +412,12 @@ namespace GitTfs.Core
                 return commitInfo;
             }
             return null;
+        }
+
+        private static string TryParseOmittedParentBranch(string gitTfsMetaInfo)
+        {
+            var match = omittedParentBranchRegex.Match(gitTfsMetaInfo);
+            return match.Success ? match.Groups["parent"].Value : null;
         }
 
         public IDictionary<string, GitObject> CreateObjectsDictionary()
@@ -533,6 +573,7 @@ namespace GitTfs.Core
         }
 
         private static readonly Regex tfsIdRegex = new Regex("^git-tfs-id: .*;C([0-9]+)\r?$", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.RightToLeft);
+        private static readonly Regex omittedParentBranchRegex = new Regex("^Omitted parent branch: (?<parent>.*)\r?$", RegexOptions.Multiline | RegexOptions.Compiled | RegexOptions.RightToLeft);
 
         public static bool TryParseChangesetId(string commitMessage, out int changesetId)
         {
@@ -679,6 +720,17 @@ namespace GitTfs.Core
                 Trace.WriteLine(e);
                 Trace.TraceWarning("Warning: `git gc` failed! " + additionalMessage);
             }
+        }
+
+        public void CreateGraft(string commitish, IEnumerable<string> parentCommitishes, bool force)
+        {
+            var args = new List<string> { "replace" };
+            if (force)
+                args.Add("-f");
+            args.Add("--graft");
+            args.Add(commitish);
+            args.AddRange(parentCommitishes);
+            CommandNoisy(args.ToArray());
         }
 
         public bool Checkout(string commitish)

@@ -228,7 +228,7 @@ namespace GitTfs.VsCommon
             } while (!byLots && changesets.Length == BatchCount);
         }
 
-        public virtual int FindMergeChangesetParent(string path, int targetChangeset, GitTfsRemote remote)
+        public virtual int FindMergeChangesetParent(string path, int targetChangeset, IGitTfsRemote remote)
         {
             var targetVersion = new ChangesetVersionSpec(targetChangeset);
             var searchTo = targetVersion;
