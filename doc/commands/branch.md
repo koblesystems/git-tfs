@@ -23,6 +23,7 @@ The `branch` command allows you to manage TFS branches. With this command, you c
 		   * Initialise an existing remote TFS branch:
 		   git tfs branch --init $/Repository/ProjectBranch
 		   git tfs branch --init $/Repository/ProjectBranch myNewBranch
+		   git tfs branch --init $/Repository/ProjectBranch myNewBranch --branches=none
 		   git tfs branch --init --all
 
 	  -h, -H, --help
@@ -48,6 +49,13 @@ The `branch` command allows you to manage TFS branches. With this command, you c
           --ignore-regex=VALUE   a regex of files to ignore
           --except-regex=VALUE   a regex of exceptions to ignore-regex
 		  --no-fetch              Don't fetch changeset for inited branch(es)
+		  --branches=VALUE       Strategy to manage branches:
+								  * auto:(default) Manage the encountered merged
+								    changesets and initialize only the merged branches
+								  * none: Ignore branches and merge changesets,
+								    fetching only the initialized tfs path
+								  * all: Manage merged changesets and initialize
+								    all the branches during branch init
 	  -u, --username=VALUE       TFS username
 	  -p, --password=VALUE       TFS password
 	  -a, --authors=VALUE        Path to an Authors file to map TFS users to Git
@@ -105,6 +113,12 @@ Then use `branch` like this :
 ### Initialize a TFS branch with customised git branch name
 
     git tfs branch --init $/Repository/ProjectBranch myNewBranch
+
+### Initialize a TFS branch without following parent or merged branches
+
+    git tfs branch --init $/Repository/ProjectBranch myNewBranch --branches=none
+
+This initializes only the requested TFS branch. If the branch parent commit is not available locally, git-tfs creates the branch without that parent and fetches the requested TFS path while ignoring merge branch initialization.
 
 ### Merge changesets and branches
 

@@ -97,6 +97,8 @@ namespace GitTfs.Core
 
         public void SetConfig(string key, bool value) => SetConfig(key, value.ToString().ToLower());
 
+        public void UnsetConfig(string key) => _repository.Config.Unset(key);
+
 
         public IEnumerable<IGitTfsRemote> ReadAllTfsRemotes()
         {

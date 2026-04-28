@@ -19,6 +19,7 @@ namespace GitTfs.Commands
         public bool CloneAllBranches { get; set; }
         public bool NoFetch { get; set; }
         public bool DontCreateGitBranch { get; set; }
+        public BranchStrategy BranchStrategy { get; set; }
 
         public IGitTfsRemote RemoteCreated { get; private set; }
 
@@ -26,6 +27,7 @@ namespace GitTfs.Commands
         {
             _globals = globals;
             _helper = helper;
+            BranchStrategy = BranchStrategy.Auto;
         }
 
         public OptionSet OptionSet => new OptionSet
@@ -97,23 +99,32 @@ namespace GitTfs.Commands
         {
             fetchResult = null;
 
-            RemoveAlreadyFetchedBranches(creationBranchData, defaultRemote);
+            var branchesToInitialize = BranchStrategy == BranchStrategy.None
+                ? GetRequestedBranchOnly(creationBranchData, tfsBranchPath)
+                : creationBranchData.ToList();
+
+            if (BranchStrategy != BranchStrategy.None)
+                RemoveAlreadyFetchedBranches(branchesToInitialize, defaultRemote);
 
             Trace.TraceInformation("Branches to Initialize successively :");
-            foreach (var branch in creationBranchData)
+            foreach (var branch in branchesToInitialize)
                 Trace.TraceInformation("-" + branch.TfsBranchPath + " (" + branch.SourceBranchChangesetId + ")");
 
             IGitTfsRemote branchTfsRemote = null;
             var remoteToDelete = new List<IGitTfsRemote>();
-            foreach (var rootBranch in creationBranchData)
+            foreach (var rootBranch in branchesToInitialize)
             {
                 Trace.WriteLine("Processing " + (rootBranch.IsRenamedBranch ? "renamed " : string.Empty) + "branch :"
                     + rootBranch.TfsBranchPath + " (" + rootBranch.SourceBranchChangesetId + ")");
-                var cbd = new BranchCreationDatas() { RootChangesetId = rootBranch.SourceBranchChangesetId, TfsRepositoryPath = rootBranch.TfsBranchPath };
+                var cbd = new BranchCreationDatas
+                {
+                    RootChangesetId = BranchStrategy == BranchStrategy.None ? -1 : rootBranch.SourceBranchChangesetId,
+                    TfsRepositoryPath = rootBranch.TfsBranchPath
+                };
                 if (cbd.TfsRepositoryPath == tfsBranchPath)
                     cbd.GitBranchNameExpected = gitBranchNameExpected;
 
-                branchTfsRemote = defaultRemote.InitBranch(_remoteOptions, cbd.TfsRepositoryPath, cbd.RootChangesetId, !NoFetch, cbd.GitBranchNameExpected, fetchResult);
+                branchTfsRemote = defaultRemote.InitBranch(_remoteOptions, cbd.TfsRepositoryPath, cbd.RootChangesetId, BranchStrategy != BranchStrategy.None && !NoFetch, cbd.GitBranchNameExpected, fetchResult);
                 if (branchTfsRemote == null)
                 {
                     throw new GitTfsException("error: Couldn't fetch parent branch\n");
@@ -123,6 +134,10 @@ namespace GitTfs.Commands
                 if (rootBranch.TargetBranchChangesetId > -1)
                 {
                     branchTfsRemote.SetFirstChangeset(rootBranch.TargetBranchChangesetId);
+                }
+                else if (BranchStrategy == BranchStrategy.None)
+                {
+                    branchTfsRemote.SetFirstChangeset(rootBranch.SourceBranchChangesetId);
                 }
 
                 if (rootBranch.IsRenamedBranch || !NoFetch)
@@ -139,6 +154,12 @@ namespace GitTfs.Commands
                 _globals.Repository.DeleteTfsRemote(gitTfsRemote);
             }
             return RemoteCreated = branchTfsRemote;
+        }
+
+        private static List<RootBranch> GetRequestedBranchOnly(IList<RootBranch> creationBranchData, string tfsBranchPath)
+        {
+            var requestedBranch = creationBranchData.LastOrDefault(b => string.Equals(b.TfsBranchPath, tfsBranchPath, StringComparison.InvariantCultureIgnoreCase));
+            return new List<RootBranch> { requestedBranch ?? creationBranchData.Last() };
         }
 
         private static void RemoveAlreadyFetchedBranches(IList<RootBranch> creationBranchData, IGitTfsRemote defaultRemote)
@@ -391,8 +412,12 @@ namespace GitTfs.Commands
         /// <returns>A <see cref="IFetchResult"/>.</returns>
         private IFetchResult FetchRemote(IGitTfsRemote tfsRemote, bool stopOnFailMergeCommit, bool createBranch = true, IRenameResult renameResult = null, int startingChangesetId = -1)
         {
+            var previousIgnoreBranches = _globals.Repository.GetConfig(GitTfsConstants.IgnoreBranches);
             try
             {
+                if (BranchStrategy == BranchStrategy.None)
+                    _globals.Repository.SetConfig(GitTfsConstants.IgnoreBranches, true);
+
                 Trace.WriteLine("Try fetching changesets...");
                 var fetchResult = tfsRemote.Fetch(stopOnFailMergeCommit, renameResult: renameResult);
                 Trace.WriteLine("Changesets fetched!");
@@ -417,6 +442,14 @@ namespace GitTfs.Commands
             }
             finally
             {
+                if (BranchStrategy == BranchStrategy.None)
+                {
+                    if (previousIgnoreBranches == null)
+                        _globals.Repository.UnsetConfig(GitTfsConstants.IgnoreBranches);
+                    else
+                        _globals.Repository.SetConfig(GitTfsConstants.IgnoreBranches, previousIgnoreBranches);
+                }
+
                 Trace.WriteLine("Cleaning...");
                 tfsRemote.CleanupWorkspaceDirectory();
             }

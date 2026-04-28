@@ -12,6 +12,7 @@ namespace GitTfs.Core
         T GetConfig<T>(string key, T defaultValue);
         void SetConfig(string key, string value);
         void SetConfig(string key, bool value);
+        void UnsetConfig(string key);
         IEnumerable<IGitTfsRemote> ReadAllTfsRemotes();
         IGitTfsRemote ReadTfsRemote(string remoteId);
         IGitTfsRemote CreateTfsRemote(RemoteInfo remoteInfo);

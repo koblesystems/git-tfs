@@ -15,7 +15,7 @@ namespace GitTfs.Commands
         "       * Create a TFS branch from current commit:\n       git tfs branch $/Repository/ProjectBranchToCreate <myWishedRemoteName> --comment=\"Creation of my branch\"\n\n" +
         "       * Rename a remote branch:\n       git tfs branch --move oldTfsRemoteName newTfsRemoteName\n\n" +
         "       * Delete a remote branch:\n       git tfs branch --delete tfsRemoteName\n       git tfs branch --delete --all\n       git tfs branch --delete --delete-remotes-file=remotes.txt\n\n" +
-        "       * Initialise an existing remote TFS branch:\n       git tfs branch --init $/Repository/ProjectBranch\n       git tfs branch --init $/Repository/ProjectBranch myNewBranch\n       git tfs branch --init --all\n       git tfs branch --init --tfs-parent-branch=$/Repository/ProjectParentBranch $/Repository/ProjectBranch\n")]
+        "       * Initialise an existing remote TFS branch:\n       git tfs branch --init $/Repository/ProjectBranch\n       git tfs branch --init $/Repository/ProjectBranch myNewBranch\n       git tfs branch --init $/Repository/ProjectBranch myNewBranch --branches=none\n       git tfs branch --init --all\n       git tfs branch --init --tfs-parent-branch=$/Repository/ProjectParentBranch $/Repository/ProjectBranch\n")]
     [RequiresValidGitRepository]
     public class Branch : GitTfsCommand
     {
@@ -33,6 +33,7 @@ namespace GitTfs.Commands
         public string IgnoreRegex { get; set; }
         public string ExceptRegex { get; set; }
         public bool NoFetch { get; set; }
+        public BranchStrategy BranchStrategy { get; set; }
         public string Comment { get; set; }
         public string TfsUsername { get; set; }
         public string TfsPassword { get; set; }
@@ -51,6 +52,18 @@ namespace GitTfs.Commands
                     { "ignore-regex=", "A regex of files to ignore", v => IgnoreRegex = v },
                     { "except-regex=", "A regex of exceptions to ignore-regex", v => ExceptRegex = v},
                     { "no-fetch", "Don't fetch changeset for newly initialized branch(es)", v => NoFetch = (v != null) },
+                    { "branches=", "Strategy to manage branches:"+
+                        Environment.NewLine + "* auto:(default) Manage the encountered merged changesets and initialize only the merged branches"+
+                        Environment.NewLine + "* none: Ignore branches and merge changesets, fetching only the initialized tfs path"+
+                        Environment.NewLine + "* all: Manage merged changesets and initialize all the branches during branch init",
+                        v =>
+                        {
+                            BranchStrategy branchStrategy;
+                            if (Enum.TryParse(v, true, out branchStrategy))
+                                BranchStrategy = branchStrategy;
+                            else
+                                throw new GitTfsException("error: 'branches' parameter should be of value none/auto/all.");
+                        } },
                     { "u|username=", "TFS username", v => TfsUsername = v },
                     { "p|password=", "TFS password", v => TfsPassword = v },
                 }
@@ -63,16 +76,18 @@ namespace GitTfs.Commands
             _cleanup = cleanup;
             _initBranch = initBranch;
             _rcheckin = rcheckin;
+            BranchStrategy = BranchStrategy.Auto;
         }
 
         public void SetInitBranchParameters()
         {
             _initBranch.TfsUsername = TfsUsername;
             _initBranch.TfsPassword = TfsPassword;
-            _initBranch.CloneAllBranches = ManageAll;
+            _initBranch.CloneAllBranches = ManageAll || BranchStrategy == BranchStrategy.All;
             _initBranch.IgnoreRegex = IgnoreRegex;
             _initBranch.ExceptRegex = ExceptRegex;
             _initBranch.NoFetch = NoFetch;
+            _initBranch.BranchStrategy = BranchStrategy;
         }
 
         public bool IsCommandWellUsed() =>

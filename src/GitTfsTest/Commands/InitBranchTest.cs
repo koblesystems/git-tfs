@@ -165,6 +165,43 @@ namespace GitTfs.Test.Commands
             gitRepository.Verify();
         }
 
+        [Fact]
+        public void ShouldInitOnlyRequestedBranchWithoutParentWhenBranchStrategyIsNone()
+        {
+            const string GIT_BRANCH_TO_INIT = "MyBranch";
+
+            InitMocks4Tests(GIT_BRANCH_TO_INIT, out var gitRepository, out var remote, out var newBranchRemote, out var tfsHelperMock);
+            mocks.ClassUnderTest.BranchStrategy = BranchStrategy.None;
+
+            var parentBranch = new RootBranch(1000, "$/MyProject/OldBranch");
+            var requestedBranch = new RootBranch(2010, 2011, "$/MyProject/MyBranch");
+            tfsHelperMock.Setup(t => t.GetRootChangesetForBranch("$/MyProject/MyBranch", -1, null))
+                .Returns(new List<RootBranch> { parentBranch, requestedBranch });
+
+            gitRepository.Setup(x => x.ReadTfsRemote("default")).Returns(remote.Object).Verifiable();
+            gitRepository.Setup(x => x.ReadAllTfsRemotes()).Returns(new List<IGitTfsRemote> { remote.Object }).Verifiable();
+            gitRepository.Setup(x => x.GetConfig(GitTfsConstants.IgnoreBranches)).Returns((string)null);
+
+            remote.Setup(t => t.InitBranch(It.IsAny<RemoteOptions>(), "$/MyProject/MyBranch", -1, false, GIT_BRANCH_TO_INIT, It.IsAny<IRenameResult>()))
+                .Returns(newBranchRemote.Object)
+                .Verifiable();
+
+            newBranchRemote.Setup(r => r.SetFirstChangeset(2011)).Verifiable();
+            newBranchRemote.Setup(r => r.Fetch(It.IsAny<bool>(), It.IsAny<int>(), It.IsAny<IRenameResult>()))
+                .Returns(new GitTfsRemote.FetchResult { IsSuccess = true })
+                .Verifiable();
+            newBranchRemote.Object.MaxCommitHash = "sha1AfterFetch";
+
+            Assert.Equal(GitTfsExitCodes.OK, mocks.ClassUnderTest.Run("$/MyProject/MyBranch", GIT_BRANCH_TO_INIT));
+
+            remote.Verify(t => t.InitBranch(It.IsAny<RemoteOptions>(), "$/MyProject/OldBranch", It.IsAny<int>(), It.IsAny<bool>(), It.IsAny<string>(), It.IsAny<IRenameResult>()), Times.Never);
+            gitRepository.Verify(x => x.SetConfig(GitTfsConstants.IgnoreBranches, true), Times.Once);
+            gitRepository.Verify(x => x.UnsetConfig(GitTfsConstants.IgnoreBranches), Times.Once);
+            gitRepository.Verify();
+            remote.Verify();
+            newBranchRemote.Verify();
+        }
+
 
         #endregion
 
